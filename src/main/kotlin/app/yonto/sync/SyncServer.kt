@@ -741,8 +741,6 @@ private class Call(val exchange: HttpExchange, private val config: Config, priva
 
     fun header(name: String): String? = exchange.requestHeaders.getFirst(name)
 
-    val hasBody: Boolean get() = (header("Content-Length")?.toLongOrNull() ?: 0) > 0 || header("Transfer-Encoding") != null
-
     /**
      * Answers 429 and drops the connection without reading or draining what the client still sends, since a client
      * over its share would otherwise hold the connection until the time limit; the JDK's server closes a connection
