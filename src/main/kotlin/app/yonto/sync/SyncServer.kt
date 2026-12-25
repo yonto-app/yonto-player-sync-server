@@ -38,6 +38,7 @@ class SyncServer(
     private val resetAsks = RateLimiter(RESET_ASKS_PER_DAY, clock, RateLimiter.DAY_MILLIS)
 
     private val bodies = BodyBudget.forHeap(config.maxBodyBytes)
+    private val answers = BodyBudget.forHeap(maxOf(MAX_PULL_BYTES.toInt(), config.maxRecordBytes) * ANSWER_COPIES)
     private val inFlight = InFlight(MAX_IN_FLIGHT_PER_CLIENT)
 
     /** One virtual thread per exchange, so a client sending slowly parks only its own, never a pool everyone shares. */
@@ -50,6 +51,7 @@ class SyncServer(
                 if (!inFlight.enter(call.client)) call.dropBusy()
                 try {
                     handle(call)
+                    call.finish()
                 } finally {
                     exchange.close()
                     inFlight.leave(call.client)
@@ -102,8 +104,13 @@ class SyncServer(
             route(call)
         } catch (refused: Refused) {
             call.refuse(refused)
-        } catch (_: IOException) {
-            // The client went away, or the request time limit cut it off: nobody is left to answer.
+        } catch (gone: IOException) {
+            // The client went away, or a time limit cut it off. The JDK's server has to hear of it, or it counts the
+            // connection as open until that limit, and answers nobody once it has counted to its most.
+            throw gone
+        } catch (e: Error) {
+            e.printStackTrace()
+            throw IOException("A request failed", e)
         } catch (e: Exception) {
             System.err.println("${exchange.requestMethod} ${loggedPath(exchange.requestURI.rawPath)} failed")
             e.printStackTrace()
@@ -499,9 +506,15 @@ class SyncServer(
         val since = call.query("since")?.let { it.toLongOrNull()?.takeIf { n -> n >= 0 } ?: throw Refused(400, "bad_request") } ?: 0
         val limit = call.query("limit")?.let { it.toIntOrNull()?.takeIf { n -> n > 0 } ?: throw Refused(400, "bad_request") }
             ?.coerceAtMost(MAX_PULL) ?: DEFAULT_PULL
-        val (rows, more) = store.pull(keyed.account.id, since, limit)
-        val cursor = rows.lastOrNull()?.first ?: since
-        call.respond(200, PullAnswer(store.replica, rows.map { it.second }, cursor, more, resetNotice(keyed.account.id)))
+        var room: AutoCloseable? = null
+        try {
+            val page = store.pull(keyed.account.id, since, limit, MAX_PULL_BYTES) { bytes ->
+                room = answers.reserve(bytes * ANSWER_COPIES, call.client)
+            }
+            call.respond(200, PullAnswer(store.replica, page.records, page.last, page.more, resetNotice(keyed.account.id)))
+        } finally {
+            room?.close()
+        }
     }
 
     private fun forget(call: Call) {
@@ -678,6 +691,12 @@ class SyncServer(
         const val SWEEP_EVERY_MILLIS = 60 * 60 * 1000L
         const val DEFAULT_PULL = 500
         const val MAX_PULL = 1000
+
+        /** A page's records together, so that one reaches a slow phone before the time limit. */
+        const val MAX_PULL_BYTES = 1024L * 1024
+
+        /** A page is held as records, as JSON and as bytes, each in base64: four times what its records decode to. */
+        const val ANSWER_COPIES = 4
         const val MAX_OPEN_JOINS = 10
         const val MAX_OPEN_JOINS_PER_ASKER = 2
         const val RESET_SECRET = "Yonto-Reset-Secret"
@@ -700,13 +719,14 @@ class SyncServer(
 
         /**
          * The JDK's server reads these once, when the first one is made; one already set in `JAVA_OPTS` stands.
-         * 30 seconds is as long as the apps wait for an answer anyway, and [MAX_CONNECTIONS] slow clients fit the
-         * container's memory (`sync-server/README.md`, *Put it behind TLS*).
+         * 30 seconds is as long as the apps wait for an answer anyway, and [MAX_CONNECTIONS] slow clients, each with
+         * up to 16 KB of headers, fit the container's memory (`sync-server/README.md`, *Put it behind TLS*).
          */
         private fun limitConnections() {
             mapOf(
                 "sun.net.httpserver.maxReqTime" to "30",
                 "sun.net.httpserver.maxRspTime" to "30",
+                "sun.net.httpserver.maxReqHeaderSize" to "16384",
                 "jdk.httpserver.maxConnections" to MAX_CONNECTIONS.toString(),
             ).forEach { (name, value) -> if (System.getProperty(name) == null) System.setProperty(name, value) }
         }
@@ -740,6 +760,12 @@ private class Call(val exchange: HttpExchange, private val config: Config, priva
     val client: String = clientOf(address)
 
     fun header(name: String): String? = exchange.requestHeaders.getFirst(name)
+
+    /**
+     * Sends the answer, and throws when the client is no longer there for it: left to the exchange's own close, that
+     * is swallowed and the connection stays counted.
+     */
+    fun finish() = exchange.responseBody.close()
 
     /**
      * Answers 429 and drops the connection without reading or draining what the client still sends, since a client
@@ -782,7 +808,8 @@ private class Call(val exchange: HttpExchange, private val config: Config, priva
         exchange.responseHeaders.set("Content-Type", "application/json")
         exchange.responseHeaders.set("Cache-Control", "no-store")
         exchange.sendResponseHeaders(status, bytes.size.toLong())
-        exchange.responseBody.write(bytes)
+        // In pieces, since the JDK's server keeps a buffer of twice what one write gives it.
+        bytes.inputStream().copyTo(exchange.responseBody)
     }
 
     fun respondEmpty(status: Int = 204) {

@@ -191,7 +191,7 @@ A refusal is an HTTP status with `{"error": "<code>"}`:
 | 409 | `full` | The account holds as many devices as the server allows (20 unless it says otherwise). |
 | 413 | `too_large` | The body, or the account, is past the server's limit; nothing of the request was taken. A device whose push is answered so offers that push's tombstones alone, which make room, and goes on to its next. |
 | 429 | `rate_limited` | Too many requests, in a minute or in flight at once from one address (that one with the connection closed after it), or too many open joins or resets asked, or on a server that checks a licence the licensing service's own limit, passed on; `Retry-After` says when to ask again. |
-| 503 | `unavailable` | The server cannot check the licence just now (on Yonto's: the licensing service is down and the licence has no recent answer, or, for a reset, cannot be asked at all), or holds as many request bodies as it has room for; `Retry-After` says when to ask again. |
+| 503 | `unavailable` | The server cannot check the licence just now (on Yonto's: the licensing service is down and the licence has no recent answer, or, for a reset, cannot be asked at all), or holds as many request bodies or answers as it has room for; `Retry-After` says when to ask again. |
 
 ### Accounts
 

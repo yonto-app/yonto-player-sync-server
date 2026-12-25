@@ -8,6 +8,15 @@ fun main(args: Array<String>) {
         val code = Store(config.database).use { admin(args.toList(), it, ::println) }
         exitProcess(code)
     }
+    // The JDK's server goes on without its own threads once one dies of a lack of memory, answering nobody: end instead,
+    // so that whatever runs this starts it again. A request's thread, a virtual one, is only that request's.
+    Thread.setDefaultUncaughtExceptionHandler { thread, failure ->
+        try {
+            failure.printStackTrace()
+        } finally {
+            if (failure is Error && !thread.isVirtual) Runtime.getRuntime().halt(1)
+        }
+    }
     val server = SyncServer(config).start()
     Runtime.getRuntime().addShutdownHook(Thread { server.close() })
     val mode = if (config.licensingUrl != null) "licence checks against ${config.licensingUrl}" else "no licence checks"

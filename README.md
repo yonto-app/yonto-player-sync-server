@@ -76,11 +76,16 @@ Only set it when a proxy really is in front: the server then trusts the last `X-
 
 Each request has a virtual thread of its own, so a client sending its headers or its body slowly holds up nobody else, with or without a proxy.
 The server drops a connection whose request takes more than 30 seconds to arrive, or whose answer more than 30 to go out, which is as long as the apps wait anyway, and holds at most 2,000 connections at once, which fit in its memory (`-Dsun.net.httpserver.maxReqTime=<seconds>`, `maxRspTime` and `-Djdk.httpserver.maxConnections=<n>` in `JAVA_OPTS` change them).
+A connection whose client goes away is free again at once.
+A request's headers may be 16 KB together (`-Dsun.net.httpserver.maxReqHeaderSize=<bytes>`), several times what the apps send, and past that the connection is closed.
+An answer to a pull holds about 1 MB of records at most, and the device asks for the rest, so a phone on a bad network gets each page in time.
+Should the server run out of memory all the same, in a thread it can't do without, it exits with 1 for whatever runs it to start it again, as `--restart unless-stopped` does.
 
 One client, an IPv4 address or an IPv6 /64 (behind a proxy, the address it puts last in `X-Forwarded-For`), may have 64 requests in flight, which a household syncing every device at once behind one address never comes near.
 One more is answered 429 and its connection closed at once, without reading what it still sends, so a client cannot hold the server's connections however many it opens.
 Request bodies held at once are capped at a sixth of the heap, and never less than four bodies of `SYNC_MAX_BODY_BYTES` (32 MiB with the defaults on a 192 MB heap); one client may hold a quarter of that, and never less than one whole body, and each body's first 16 KiB count against neither, so a small request always gets through.
-Past either, a request is 503 `unavailable` for a few seconds.
+Answers to pulls are capped the same way, by what they take in memory until the client has them, so clients that read slowly can't fill it either.
+Past any of these, a request is 503 `unavailable` for a few seconds.
 
 What is left is slow headers on a server with no proxy in front: the 64 are counted once a request's headers are in, so until then one client can hold connections up to the 2,000.
 A proxy reads the headers itself before it passes a request on, which is one more reason to put one in front.

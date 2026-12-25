@@ -49,6 +49,24 @@ class SlowClientTest {
     }
 
     @Test
+    fun `a client slow to take in long answers holds its share of the memory, and others are served`() = behindProxy().use { h ->
+        h.createAccount()
+        h.pushLongPull()
+        fun pull(from: String, take: String = "") = "GET /v1/records$take HTTP/1.1\r\nX-Forwarded-For: $from\r\n$KEYED\r\n"
+        val held = (1..SyncServer.MAX_IN_FLIGHT_PER_CLIENT - 1).map { h.smallSocket().also { it.send(pull("10.9.9.9")) } }
+        try {
+            Thread.sleep(1000)
+            assertEquals("HTTP/1.1 503 Service Unavailable", h.statusOf(pull("10.9.9.9")))
+            assertEquals("HTTP/1.1 200 OK", h.statusOf(pull("10.9.9.9", take = "?since=$LONG_PULL_RECORDS")))
+            assertEquals("HTTP/1.1 200 OK", h.statusOf(pull("10.9.9.10")))
+        } finally {
+            held.forEach(Socket::close)
+        }
+        Thread.sleep(500)
+        assertEquals("HTTP/1.1 200 OK", h.statusOf(pull("10.9.9.9")))
+    }
+
+    @Test
     fun `a connection stays open after a request with no body and after a refused one sent whole`() = Harness().use { h ->
         val body = "{\"records\":[]}"
         h.socket().use { socket ->
@@ -60,6 +78,17 @@ class SlowClientTest {
             socket.send("GET /v1/account HTTP/1.1\r\nHost: x\r\nYonto-Account: $ACCOUNT\r\n\r\n")
             assertEquals("HTTP/1.1 404 Not Found", reader.answerStatus())
         }
+    }
+
+    @Test
+    fun `headers past 16 KB are cut off before they fill the memory, and the largest an app sends are read`() = Harness().use { h ->
+        fun asked(licence: Int) = h.socket().use { socket ->
+            socket.send("GET /v1/account HTTP/1.1\r\nHost: x\r\nYonto-Account: $ACCOUNT\r\nYonto-Licence: ${"x".repeat(licence)}\r\n\r\n")
+            runCatching { socket.reader().readLine() }.getOrNull()
+        }
+        assertEquals("HTTP/1.1 404 Not Found", asked(licence = 4096))
+        assertEquals(null, asked(licence = 20_000))
+        h.assertAnswersQuickly("")
     }
 
     private fun Harness.assertAnswersQuickly(client: String) {

@@ -22,9 +22,11 @@ class StoreTotalsTest {
         store.push(ACCOUNT, records.toList(), { record, generation -> "generation".takeIf { record.gen != generation } }, maxBytes, maxRecords, now)
 
     // What the records the account holds add up to, read the way a device reads them.
-    private fun counted(): Pair<Int, Long> = store.pull(ACCOUNT, 0, 100_000).first.map { it.second }.let { held ->
+    private fun counted(): Pair<Int, Long> = held(ACCOUNT).let { held ->
         held.size to held.sumOf { it.sealed.length * 3L / 4 }
     }
+
+    private fun held(account: String) = store.pull(account, 0, 100_000, Long.MAX_VALUE) { }.records
 
     private fun assertTotals(expectedCount: Int) {
         assertEquals(counted(), store.totals(ACCOUNT))
@@ -95,7 +97,7 @@ class StoreTotalsTest {
         store.pruneTombstones(now = 100, keepMillis = 60)
 
         assertTotals(1)
-        assertEquals(1 to store.pull("other", 0, 10).first.single().second.sealed.length * 3L / 4, store.totals("other"))
+        assertEquals(1 to held("other").single().sealed.length * 3L / 4, store.totals("other"))
     }
 
     @Test

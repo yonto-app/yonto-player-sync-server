@@ -6,6 +6,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 private const val DEVICE_C = "abcdefabcdef"
 
@@ -39,6 +40,21 @@ class CapsTest {
             assertEquals(listOf(idOf(5)), h.push(record(id = idOf(5))).json.strings("taken"))
             assertEquals(setOf(idOf(1), idOf(3), idOf(5)), h.pulled().map { it.id }.toSet())
         }
+
+    @Test
+    fun `a pull of large records comes in pages that fit the memory, and all of them come`() = Harness().use { h ->
+        h.createAccount()
+        h.pushLongPull()
+        val seen = mutableListOf<String>()
+        var since = 0L
+        do {
+            val page = h.pull(since)
+            assertTrue(page.text.length < 2_000_000, "a page of ${page.text.length}")
+            seen += page.json["records"]!!.jsonArray.map { it.jsonObject.id }
+            since = page.json.long("cursor")
+        } while (page.json.flag("more"))
+        assertEquals((0 until LONG_PULL_RECORDS).map(::idOf), seen)
+    }
 
     @Test
     fun `an account at its device cap refuses a join early and at allow, and a removed device does not count`() =

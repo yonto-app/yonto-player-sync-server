@@ -505,24 +505,45 @@ class Store(private val database: Database) : Closeable {
         )
     }
 
-    /** Up to [limit] copies changed after [since], in the order they were taken, and whether more follow. */
+    /** One answer to a pull: [records] up to the cursor [last], and whether [more] follow. */
+    class Page(val records: List<WireRecord>, val last: Long, val more: Boolean)
+
+    /**
+     * Up to [limit] copies changed after [since] and [maxBytes] of them, at least one, in the order they were taken.
+     * [admit] hears their size before any is read, and may refuse them by throwing. All of it is under one lock, since a
+     * push in between would move a record past the page and leave it out with nothing said.
+     */
     @Synchronized
-    fun pull(account: String, since: Long, limit: Int): Pair<List<Pair<Long, WireRecord>>, Boolean> {
-        val rows = query(
-            """SELECT seq, id, gen, millis, counter, device, deleted, kept, sealed FROM record
-               WHERE account = ? AND seq > ? ORDER BY seq LIMIT ?""",
+    fun pull(account: String, since: Long, limit: Int, maxBytes: Long, admit: (bytes: Long) -> Unit): Page {
+        val waiting = query(
+            "SELECT seq, size FROM record WHERE account = ? AND seq > ? ORDER BY seq LIMIT ?",
             account, since, limit + 1,
+        ) { it.getLong(1) to it.getLong(2) }
+        var last = since
+        var bytes = 0L
+        var count = 0
+        for ((seq, size) in waiting.take(limit)) {
+            if (bytes > 0 && bytes + size > maxBytes) break
+            last = seq
+            bytes += size
+            count++
+        }
+        admit(bytes)
+        val records = query(
+            """SELECT id, gen, millis, counter, device, deleted, kept, sealed FROM record
+               WHERE account = ? AND seq > ? AND seq <= ? ORDER BY seq""",
+            account, since, last,
         ) {
-            it.getLong(1) to WireRecord(
-                id = it.getString(2),
-                gen = it.getInt(3),
-                stamp = Stamp(it.getLong(4), it.getLong(5), it.getString(6)),
-                deleted = it.getInt(7) != 0,
-                kept = it.getInt(8) != 0,
-                sealed = it.getString(9),
+            WireRecord(
+                id = it.getString(1),
+                gen = it.getInt(2),
+                stamp = Stamp(it.getLong(3), it.getLong(4), it.getString(5)),
+                deleted = it.getInt(6) != 0,
+                kept = it.getInt(7) != 0,
+                sealed = it.getString(8),
             )
         }
-        return rows.take(limit) to (rows.size > limit)
+        return Page(records, last, more = waiting.size > count)
     }
 
     @Synchronized
