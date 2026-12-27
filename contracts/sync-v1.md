@@ -68,6 +68,7 @@ That is all it ever decides, and devices decide the same way, so every replica e
 
 A server can still hold a record back or keep serving an older copy; it cannot make one up, change one, or pass one off as another.
 A device that has synced with no replica for longer than a tombstone is kept (90 days) takes everything the replica holds, drops what it synced before that the replica no longer has, and offers only what it changed since it last synced, so it never brings back a delete the replica has forgotten.
+Only what a replica of this account held counts as synced before: what a device brought from an account it left, and this one never took, is not deleted for being absent here, nor offered on the local network, where it may have been deleted since.
 
 ### How much of a kind syncs
 
@@ -82,7 +83,7 @@ A server bounds an account as a whole (*Records*) and cannot tell kinds apart, s
 | `match`, `rating` | 1000 each | a new one waits |
 | `profile` | 5 | a new one is refused where it is added |
 
-- **Trimmed**: the record becomes a tombstone under its own stamp, so every device writes the same one and an edit made anywhere since beats it. Only records a device syncs are counted. A limit lower on one device would delete on all of them, and one higher is undone by a device that keeps to this one, so these numbers change only with a revision.
+- **Trimmed**: the record becomes a tombstone under its own stamp, so every device writes the same one and an edit made anywhere since beats it. Only records a device syncs are counted, and of those only what the account was or will be told of, never what the device brought from an account it left and keeps to itself. A limit lower on one device would delete on all of them, and one higher is undone by a device that keeps to this one, so these numbers change only with a revision.
 - **Waits**: the record stays on the device that made it, which offers it to no replica until the live records of its kind it knows replicas hold are fewer than the limit, and then offers those that waited longest first. These numbers are each device's own choice of what to offer, so another build may have others.
 
 A device takes whatever a replica holds, however many, and goes on offering its edits and deletes of them, so a limit never removes or freezes what an account has.
@@ -157,7 +158,7 @@ A device joining on the local network holds no key to prove anything with, so on
 
 | Header | What |
 |---|---|
-| `Yonto-Account` | The account: the licence id. |
+| `Yonto-Account` | The account: the licence id. A device whose licence is replaced holds a key for the old one's account alone, and goes on naming that; only where the old licence was its own trial does it make the new licence's account, with the same key and all it holds. |
 | `Yonto-Device` | The device's id: the twelve hex digits its stamps carry. |
 | `Yonto-Device-Secret` | 32 random bytes of this device's own, base64url, made when it first syncs and kept with the sync key: what tells one device of the account from another. |
 | `Authorization` | `Yonto-Sync <auth, base64url>`: proves the device holds the sync key. |
@@ -273,7 +274,7 @@ Holding the sync key is what any device of the account is trusted for, so it nee
 `POST /v1/devices/<id>/remove` (*keyed*): the device is refused from then on, under every generation, since its secret no longer counts.
 An id that is not on the list is 404 `unknown_device`.
 A server that checks a licence forgets what the licensing service last said about every install it lists the device with, so the next request made with its token is checked again there; a body is ignored, so the remover cannot name another.
-A device turning Sync off removes itself this way, after pushing the tombstone of its own record, then lets its keys go and takes a new id; it deactivates no install, its own included, and starts nothing over.
+A device turning Sync off removes itself this way, after pushing the tombstone of its own record, then lets its keys go and takes a new id; that push goes by the kinds it synced until then, so nothing of a kind turned off on it is sent, and those stay off under any new id it takes; it deactivates no install, its own included, and starts nothing over.
 
 A device removing another first deactivates that device's licence installs at Yonto's licensing service, every one of `installs` the server lists it with, so the removed device's tokens stop working there and at every server that checks them.
 A device's own record names no install: one it named would be what it chose, the TV's included, and a device that named none would escape.
