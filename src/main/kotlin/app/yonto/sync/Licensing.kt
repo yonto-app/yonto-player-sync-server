@@ -31,7 +31,10 @@ class Licensing(
     private val refuseMillis: Long,
     private val staleMillis: Long,
 ) {
-    private class Known(val allowed: Boolean, val at: Long)
+    /** What the service said [at] about a token issued at [issuedAt]. */
+    private inner class Known(val allowed: Boolean, val at: Long, val issuedAt: Long) {
+        fun isFresh(now: Long): Boolean = now - at < if (allowed) allowMillis else refuseMillis
+    }
 
     private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
     private val known = ConcurrentHashMap<String, Known>()
@@ -47,17 +50,21 @@ class Licensing(
         val key = "$licence|${read.install}"
         val now = clock()
         val last = known[key]
-        if (last != null && last.allowed && now - last.at < allowMillis) return LicenceAnswer.Allowed(licence, read.install)
-        if (last != null && !last.allowed && now - last.at < refuseMillis) return LicenceAnswer.Refused
+        if (last != null && last.isFresh(now)) {
+            if (last.allowed) return LicenceAnswer.Allowed(licence, read.install)
+            // A newer token issued since the no is a device activated again, which the no says nothing about. One issued before it is
+            // one the device had saved, and each of those would be another ask.
+            if (read.issuedAt <= last.issuedAt || read.issuedAt * 1000 < last.at - CLOCK_SLACK_MILLIS) return LicenceAnswer.Refused
+        }
         val stale = last?.takeIf { it.allowed && now - it.at < staleMillis }?.let { LicenceAnswer.Allowed(licence, read.install) }
         return when (val answer = ask(token)) {
             is Asked.Licence -> {
                 val allowed = answer.licence == licence
-                remember(key, Known(allowed, now))
+                remember(key, Known(allowed, now, read.issuedAt))
                 if (allowed) LicenceAnswer.Allowed(licence, read.install) else LicenceAnswer.Refused
             }
             Asked.No -> {
-                remember(key, Known(false, now))
+                remember(key, Known(false, now, read.issuedAt))
                 LicenceAnswer.Refused
             }
             is Asked.Busy -> stale ?: LicenceAnswer.Busy(answer.retryAfterSeconds)
@@ -162,7 +169,8 @@ class Licensing(
             val now = clock()
             known.entries.removeIf { now - it.value.at >= maxOf(staleMillis, refuseMillis) }
         }
-        known[key] = answer
+        // Two asks can cross, and an older token's answer says nothing about a newer one.
+        known.merge(key, answer) { held, new -> if (held.issuedAt > new.issuedAt && held.isFresh(new.at)) held else new }
     }
 
     private sealed interface Asked {
@@ -201,6 +209,8 @@ class Licensing(
     }
 
     private companion object {
+        /** How far the licensing service's clock, which a token's issue time is by, may be behind this one. */
+        const val CLOCK_SLACK_MILLIS = 60_000L
         const val RETRY_WHEN_DOWN_SECONDS = 60L
         const val MAX_KNOWN = 100_000
     }

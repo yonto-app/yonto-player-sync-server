@@ -20,8 +20,8 @@ import java.util.Base64
  * the licensing service's own check is what ties a token to a live device.
  */
 class LicenceTokens(private val product: String, private val keys: List<PublicKey>) {
-    /** A token's licence and the install it was issued to (the hash of its install id). */
-    data class Token(val licence: String, val install: String)
+    /** A token's licence, the install it was issued to (the hash of its install id), and when, in seconds. */
+    data class Token(val licence: String, val install: String, val issuedAt: Long)
 
     /** The licence and install the token was signed for, or null when it is not a token for this product. */
     fun read(token: String): Token? {
@@ -35,7 +35,7 @@ class LicenceTokens(private val product: String, private val keys: List<PublicKe
         val claims = runCatching { WireJson.decodeFromString(Claims.serializer(), claimsBytes.toString(Charsets.UTF_8)) }
             .getOrNull() ?: return null
         if (claims.version != VERSION || claims.product != product || claims.licence.isEmpty()) return null
-        return Token(claims.licence, claims.device)
+        return Token(claims.licence, claims.device, claims.issuedAt)
     }
 
     private fun verifies(key: PublicKey, signed: ByteArray, signature: ByteArray): Boolean = runCatching {
@@ -52,6 +52,8 @@ class LicenceTokens(private val product: String, private val keys: List<PublicKe
         @SerialName("prd") val product: String,
         @SerialName("lic") val licence: String,
         @SerialName("dev") val device: String,
+        // Every token has it. One without would count as older than any, so nothing is asked again for it.
+        @SerialName("iat") val issuedAt: Long = 0,
     )
 
     companion object {

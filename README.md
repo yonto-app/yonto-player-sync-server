@@ -144,7 +144,7 @@ All are environment variables.
 | `YONTO_LICENSING_URL` | unset | Yonto's own instance only: check every request's licence token with the licensing service there. The apps send the token to no other server, so set anywhere else it refuses every device. |
 | `YONTO_LICENCE_KEYS` | unset | With `YONTO_LICENSING_URL`, required: the public keys licence tokens are signed with, uncompressed P-256 points in base64, comma-separated. |
 | `YONTO_LICENCE_ALLOW_SECONDS` | `86400` | How long the licensing service's yes for a licence is trusted without asking again. |
-| `YONTO_LICENCE_REFUSE_SECONDS` | `600` | How long its no is. |
+| `YONTO_LICENCE_REFUSE_SECONDS` | `600` | How long its no is, for the token it was about and older ones. A device activated again has a newer token, which is asked about at once. |
 | `YONTO_LICENCE_STALE_SECONDS` | `604800` | While the service is down, how old a yes may be and still count; past it the server answers 503 `unavailable`. |
 
 ## Keep it up to date with the apps

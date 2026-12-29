@@ -14,6 +14,9 @@ import java.security.Signature
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 import java.util.Base64
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -58,7 +61,24 @@ class FakeLicensing : Closeable {
     val refusedInstalls: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     val calls = AtomicInteger()
     val bodies = mutableListOf<String>()
+
+    /** The next check's arrival, and what its answer, already made, then waits for. */
+    @Volatile private var held: Pair<CountDownLatch, CountDownLatch>? = null
+
+    /** Sends [ask] and returns once it is here, unanswered; the answer goes out, and is given back, by what this returns. */
+    fun <T> holding(ask: () -> T): () -> T {
+        val arrived = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        held = arrived to release
+        val answered = CompletableFuture.supplyAsync(ask)
+        arrived.await()
+        return {
+            release.countDown()
+            answered.get()
+        }
+    }
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+        executor = Executors.newCachedThreadPool { Thread(it).apply { isDaemon = true } }
         createContext("/api/v1/sync/check") { exchange ->
             calls.incrementAndGet()
             synchronized(bodies) { bodies += exchange.requestBody.readAllBytes().toString(Charsets.UTF_8) }
@@ -72,6 +92,11 @@ class FakeLicensing : Closeable {
                 Answer.NO -> 403 to """{"error":"not_allowed"}"""
                 Answer.BUSY -> 429 to """{"error":"rate_limited"}"""
                 Answer.DOWN -> 503 to """{"error":"down"}"""
+            }
+            held?.let { (arrived, release) ->
+                held = null
+                arrived.countDown()
+                release.await()
             }
             if (status == 429) exchange.responseHeaders.set("Retry-After", "17")
             val bytes = body.toByteArray()
@@ -223,6 +248,108 @@ class LicenceModeTest {
         h.now += 1
         assertEquals("no_account", h.account(pro).error)
         assertEquals(2, licensing.calls.get())
+    }
+
+    /** [licensed], with the server's clock where [pro] is issued, as it is when a token is new. */
+    private fun asIssued(test: (Harness, FakeLicensing) -> Unit) = licensed { h, licensing ->
+        h.now = 1_791_000_000_000
+        test(h, licensing)
+    }
+
+    /** [pro]'s licence and install, in a token issued [seconds] after it. */
+    private fun later(seconds: Long) = signer.token(ACCOUNT, issuedAt = 1_791_000_000 + seconds)
+
+    @Test
+    fun `a device activated again after a no is asked about at once and the old token's no does not come back`() = asIssued { h, licensing ->
+        licensing.answer = FakeLicensing.Answer.NO
+        assertEquals("not_allowed", h.account(pro).error)
+        // Issued a minute later, and first used eight minutes after that.
+        h.now += 9 * 60 * 1000
+        licensing.answer = FakeLicensing.Answer.YES
+        assertEquals("no_account", h.account(later(60)).error)
+        licensing.answer = FakeLicensing.Answer.NO
+        h.account(pro)
+        assertEquals("no_account", h.account(later(60)).error)
+        assertEquals(2, licensing.calls.get())
+    }
+
+    @Test
+    fun `a removed device that keeps sending its token, or older ones, is asked about once in ten minutes`() = asIssued { h, licensing ->
+        licensing.answer = FakeLicensing.Answer.NO
+        repeat(2) { round ->
+            assertEquals("not_allowed", h.account(later(60)).error)
+            for (token in listOf(later(60), pro, later(59), later(-1), later(60))) assertEquals("not_allowed", h.account(token).error)
+            assertEquals(round + 1, licensing.calls.get())
+            h.now += 10 * 60 * 1000
+        }
+        // Nor does the newer one's no, once it is over, have the older one asked about each time.
+        repeat(3) { assertEquals("not_allowed", h.account(pro).error) }
+        assertEquals(3, licensing.calls.get())
+    }
+
+    @Test
+    fun `tokens a removed device saved before the no are not asked about one after another`() = asIssued { h, licensing ->
+        val issued = h.now / 1000
+        fun saved(secondsAgo: Long) = signer.token(ACCOUNT, issuedAt = issued - secondsAgo)
+        licensing.answer = FakeLicensing.Answer.NO
+        for (secondsAgo in (86_400L downTo 3_600L step 3_600) + 120L) assertEquals("not_allowed", h.account(saved(secondsAgo)).error)
+        assertEquals(1, licensing.calls.get())
+        // An activation since the no, with the licensing service's clock most of a minute behind this one's.
+        h.now += 5_000
+        licensing.answer = FakeLicensing.Answer.YES
+        assertEquals("no_account", h.account(signer.token(ACCOUNT, issuedAt = issued + 5 - 55)).error)
+    }
+
+    @Test
+    fun `a newer token that is refused too is remembered in its turn`() = asIssued { h, licensing ->
+        licensing.answer = FakeLicensing.Answer.NO
+        for (token in listOf(pro, later(60), later(60), pro, later(30))) assertEquals("not_allowed", h.account(token).error)
+        assertEquals(2, licensing.calls.get())
+        // Its ten minutes are its own, not the first one's.
+        h.now += 10 * 60 * 1000 - 1
+        assertEquals("not_allowed", h.account(later(60)).error)
+        assertEquals(2, licensing.calls.get())
+    }
+
+    @Test
+    fun `a newer token whose signature does not verify changes nothing`() = asIssued { h, licensing ->
+        licensing.answer = FakeLicensing.Answer.NO
+        assertEquals("not_allowed", h.account(pro).error)
+        val forged = later(60).substringBefore('.') + "." + pro.substringAfter('.')
+        for (token in listOf(forged, Signer().token(ACCOUNT, issuedAt = 1_791_000_060), pro)) assertEquals("not_allowed", h.account(token).error)
+        assertEquals(1, licensing.calls.get())
+    }
+
+    @Test
+    fun `a newer token while the service is busy or down gets that answer and leaves the no as it was`() = asIssued { h, licensing ->
+        licensing.answer = FakeLicensing.Answer.NO
+        assertEquals("not_allowed", h.account(pro).error)
+        licensing.answer = FakeLicensing.Answer.BUSY
+        assertEquals("rate_limited", h.account(later(60)).error)
+        licensing.answer = FakeLicensing.Answer.DOWN
+        assertEquals("unavailable", h.account(later(60)).error)
+        assertEquals("not_allowed", h.account(pro).error)
+        assertEquals(3, licensing.calls.get())
+        licensing.answer = FakeLicensing.Answer.YES
+        assertEquals("no_account", h.account(later(60)).error)
+    }
+
+    @Test
+    fun `an answer about an older token that comes late does not replace the newer one's`() {
+        val licensing = FakeLicensing()
+        val tokens = LicenceTokens("yonto", LicenceTokens.parseKeys(signer.publicKey))
+        val checks = Licensing(licensing.url, tokens, { 1_791_000_000_000 }, allowMillis = 1_000, refuseMillis = 1_000, staleMillis = 2_000)
+        fun check(token: String) = checks.check(token, checkNotNull(Signer.installIds[token]), ACCOUNT)
+        licensing.use {
+            // The old token's no is on its way as the new token's yes comes.
+            licensing.answer = FakeLicensing.Answer.NO
+            val late = licensing.holding { check(pro) }
+            licensing.answer = FakeLicensing.Answer.YES
+            assertEquals(LicenceAnswer.Allowed(ACCOUNT, Signer.devOf("install-d")), check(later(60)))
+            assertEquals(LicenceAnswer.Refused, late())
+            assertEquals(LicenceAnswer.Allowed(ACCOUNT, Signer.devOf("install-d")), check(later(60)))
+            assertEquals(2, licensing.calls.get())
+        }
     }
 
     @Test
