@@ -67,7 +67,12 @@ A server keeps one copy per `id`: the one with the greater stamp, and under one 
 That is all it ever decides, and devices decide the same way, so every replica ends up with the same copy.
 
 A server can still hold a record back or keep serving an older copy; it cannot make one up, change one, or pass one off as another.
-A device that has synced with no replica for longer than a tombstone is kept (90 days) takes everything the replica holds, drops what it synced before that the replica no longer has, and offers only what it changed since it last synced, so it never brings back a delete the replica has forgotten.
+A record a device synced before and the server no longer has was deleted there, or lost there: by a Start over, by a server replaced, or by `POST /v1/forget`.
+Nothing tells the two apart but a tombstone, so only one takes a record from a device: what a whole read lacks, or holds in an older copy than the device does, it offers again, a tombstone it still holds included.
+So something deleted while a device was away for longer than a tombstone is kept (90 days) comes back with that device, unless one in the account still holds the tombstone.
+A `secret`, `trakt`, `plugin` or `profile.pin` record missing after that long is not offered: it stays on the device alone until the viewer keeps it again.
+A device tells the server what it syncs, in its own record, before it reads it whole.
+On the local network alone, a device away that long drops what the peer it meets no longer has, and offers only what it changed since it last synced.
 Only what a replica of this account held counts as synced before: what a device brought from an account it left, and this one never took, is not deleted for being absent here, nor offered on the local network, where it may have been deleted since.
 
 ### How much of a kind syncs
@@ -342,7 +347,8 @@ The payload of a `device` record is `{"signed": "<text>", "signature": "<signatu
   - `generation`, the generation of the sync key it held when it signed;
   - `kinds`, the kinds it syncs where they differ from the defaults, and `lastSyncedMillis`;
   - `allowed`, the signing keys of the devices it let in by a join (*Joining*);
-  - `removed`, the ids of the devices it removed (*Starting over*).
+  - `removed`, the ids of the devices it removed (*Starting over*) and of those it heard another removed;
+  - `heard`, for each of `removed` another device made, `{"<id>": {"generation", "through"}}`: the generation the removal was made at, and the ids of the devices it came through, the one that made it first.
   
   Fields a reader does not know are passed on inside it, and signed with the rest.
 - `signature`: ECDSA P-256 with SHA-256, strict DER, base64url, by the private key of `signingKey`, over `yonto-sync-v1|device|<device id>|<millis>.<counter>.<stamp device>|<signed>`.
@@ -362,12 +368,27 @@ A device keeps, on itself only, when it first took each device's record, and fro
 The first is taken from the allowing device's own record among the wrap's `devices`, the one signed record there carrying the public key the wrap was opened from, and none is kept when there is not exactly one; an entry without both keys counts as none.
 Pins belong to the account they were taken in: a device that holds no key and then makes an account, joins one, recovers into one or has its reset made first forgets every `device` record it held, pins and removals with them, keeping only its own record under the id it syncs with and its own tombstone not yet pushed, so an account it left or was removed from lends the new one none of its devices.
 
+A device that lost its records and kept its keys makes its own record again before it sends or answers anything, and never from nothing, since the one it signs next replaces the old one everywhere:
+
+- it reads its earlier record, from the server or, in an account on the local network alone, from another device holding the same key, and takes it only signed by its own `signingKey`, and on the local network only at the generation it holds;
+- it keeps a list of its own beside its keys, of the `kinds` it changed, the ids it `removed`, those it `heard` of, and the sources, repos and plugins it keeps to itself, as SHA-256 of `<kind>/<key>` cut to 12 bytes, and a kind is on only where every one of the two it has says so;
+- `allowed` and its chain it gets back from the trusted records it takes afterwards, by a list of SHA-256 cut to 12 bytes beside its keys, of each `signingKey` it let in and of `<publicKey>|<signingKey>` of each device of its chain;
+- `removed` and `heard` are the two together and, at a server, every device the server lists as removed is in `removed`; one in `heard` with such a device in its `through` leaves `heard` and stays in `removed`, as this device's own, since a server lists one that only left too and doesn't say which, and the device keeps out whom it can't tell about;
+- while the server can't be reached it waits, sending and answering nothing;
+- with neither telling it whom it removed, it still sends and answers nothing, since it could otherwise answer a device it removed: on the local network alone it waits for a device that can tell it, and one its server no longer lists lets its keys go with every kind off and joins again.
+
 A device's **code** is six characters of Crockford's base32 (as the recovery key's) of the top 30 bits of the first four bytes of SHA-256(`yonto-sync-v1|code|<its signing key>`), shown as two groups of three.
 A name is whatever a device gives itself, so two can share one, or a removed device can take the remover's; wherever the apps name a device to the viewer, they give its code beside the name, and each device shows its own code on its Sync page.
 
 A device is **trusted** when the record held of it is signed and holds, and no standing removal names it.
 A removal of a device by another stands when the removing device is trusted itself and its record states a higher `generation` than the removed one's: a device can only remove one it has moved past, which a removed device, never wrapped the new key, cannot do back, and a removed device's removals go with it.
 Removers are settled from the newest generation down, since a device can only be removed by one newer than itself; a device also takes the devices it removed itself as removed, whatever any record says, and their removals with them.
+
+A removal outlasts the device that made it: each device keeps in its own record, in `removed` and `heard` both, every standing removal another's record names, as it takes a record, a *Start over* wrap or a join.
+One in `heard` stands by its own `generation`, or by that of the record it is in where that is lower, and only while no device in its `through`, nor the device whose record says it, is itself removed; a device that only left, or whose record is gone, takes none of its removals with it.
+A device takes one that no longer stands out of both fields as it next signs its record, and never lists one it made itself in `heard`.
+Two devices that removed each other at one generation both stay, as neither was moved past, and nobody keeps either removal.
+A device that holds a signed record of its own but no keys joins or recovers under a new id, so a removal never has to be taken back.
 Only a trusted device's keys are used: to wrap to at *Starting over*, to take a wrap from, and on the local network to know a device by.
 
 **A record nobody signed.**
